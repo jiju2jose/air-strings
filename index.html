@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Air Strings</title>
+<style>
+html,body{margin:0;height:100%;background:#14213d;color:#fff;font:15px system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+nav{position:fixed;top:0;left:0;right:0;display:flex;gap:8px;flex-wrap:wrap;padding:10px}
+button{background:#fca311;color:#14213d;border:0;border-radius:6px;padding:9px 12px;font:600 14px system-ui}
+#msg{position:fixed;bottom:10px;left:12px;right:12px;text-shadow:0 1px 3px #000}
+video{display:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<nav>
+<button id="cam">Start camera</button>
+<button id="tone">Sound: guitar</button>
+<button id="undo">Undo</button>
+<button id="clear">Clear</button>
+</nav>
+<div id="msg">Pinch with both hands to make a string. Or touch: drag on empty space to draw one, then swipe across it.</div>
+<video id="v" playsinline muted></video>
+<script type="module">
+const $=id=>document.getElementById(id),c=$('c'),g=c.getContext('2d'),v=$('v');
+let ac,strings=[],tracker,hands=[],prev={},pinch=null,drag={},tone=0,lastT=-1;
+const tones=[['guitar',.996,0],['harp',.998,0],['muted',.96,0],['12-string',.996,1]];
+const notes=[130.8,146.8,155.6,196,207.7,261.6,293.7,311.1,392,415.3,523.3,587.3];
+
+function audio(){ac??=new AudioContext();ac.resume();}
+function pluck(f,vol){
+  if(!ac)return;
+  const [,decay,dbl]=tones[tone],sr=ac.sampleRate,len=sr*2;
+  const buf=ac.createBuffer(1,len,sr),d=buf.getChannelData(0);
+  for(const ff of dbl?[f,f*2.005]:[f]){
+    const n=Math.round(sr/ff),r=Float32Array.from({length:n},()=>Math.random()*2-1);
+    for(let i=0;i<len;i++){const j=i%n;d[i]+=r[j]/(dbl?2:1);r[j]=(r[j]+r[(j+1)%n])/2*decay;}
+  }
+  const s=ac.createBufferSource(),a=ac.createGain();
+  s.buffer=buf;a.gain.value=vol;s.connect(a).connect(ac.destination);s.start();
+}
+function addString(a,b){
+  const L=Math.hypot(b.x-a.x,b.y-a.y);
+  if(L<50)return;
+  const k=Math.min(1,L/(Math.max(innerWidth,innerHeight)*.8));
+  const f=notes[Math.round((1-k)*(notes.length-1))];
+  strings.push({a,b,f,hit:0});pluck(f,.5);
+}
+function cross(p,q,a,b){
+  const s=(u,v,w)=>Math.sign((v.x-u.x)*(w.y-u.y)-(v.y-u.y)*(w.x-u.x));
+  return s(p,q,a)!==s(p,q,b)&&s(a,b,p)!==s(a,b,q);
+}
+function sweep(p,q){
+  for(const s of strings)if(cross(p,q,s.a,s.b)&&performance.now()-s.hit>150){
+    s.hit=performance.now();
+    pluck(s.f,Math.min(.9,.2+Math.hypot(q.x-p.x,q.y-p.y)/60));
+  }
+}
+c.onpointerdown=e=>{audio();const p={x:e.clientX,y:e.clientY};drag[e.pointerId]={start:p,last:p,played:false};};
+c.onpointermove=e=>{const d=drag[e.pointerId];if(!d)return;const p={x:e.clientX,y:e.clientY},n=strings.filter(s=>cross(d.last,p,s.a,s.b)).length;if(n)d.played=true;sweep(d.last,p);d.last=p;};
+c.onpointerup=e=>{const d=drag[e.pointerId];if(d&&!d.played)addString(d.start,d.last);delete drag[e.pointerId];};
+c.onpointercancel=e=>delete drag[e.pointerId];
+$('undo').onclick=()=>strings.pop();
+$('clear').onclick=()=>strings=[];
+$('tone').onclick=()=>{audio();tone=(tone+1)%tones.length;$('tone').textContent='Sound: '+tones[tone][0];pluck(261.6,.5);};
+
+$('cam').onclick=async()=>{
+  audio();const b=$('cam');b.disabled=true;b.textContent='Loading…';
+  try{
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const M=await import(base+'/vision_bundle.mjs');
+    const files=await M.FilesetResolver.forVisionTasks(base+'/wasm');
+    tracker=await M.HandLandmarker.createFromOptions(files,{numHands:2,runningMode:'VIDEO',baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'}});
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+    await v.play();b.textContent='Camera on';
+  }catch(err){
+    b.disabled=false;b.textContent='Start camera';
+    $('msg').textContent='Camera could not start. Open this page over https or on a computer, allow the camera, and check your internet. Touch still works.';
+  }
+};
+
+function frame(){
+  const W=innerWidth,H=innerHeight;
+  if(c.width!==W||c.height!==H){c.width=W;c.height=H;}
+  g.clearRect(0,0,W,H);
+  if(tracker&&v.videoWidth){
+    const k=Math.max(W/v.videoWidth,H/v.videoHeight),w=v.videoWidth*k,h=v.videoHeight*k,ox=(W-w)/2,oy=(H-h)/2;
+    g.save();g.translate(W,0);g.scale(-1,1);g.drawImage(v,ox,oy,w,h);g.restore();
+    if(v.currentTime!==lastT){
+      lastT=v.currentTime;
+      hands=tracker.detectForVideo(v,performance.now()).landmarks.map(l=>l.map(p=>({x:W-(ox+p.x*w),y:oy+p.y*h})));
+      hands.sort((a,b)=>a[0].x-b[0].x);
+      hands.forEach((l,i)=>{if(prev[i])sweep(prev[i],l[8]);});
+      prev=Object.fromEntries(hands.map((l,i)=>[i,l[8]]));
+      const pinched=hands.map(l=>Math.hypot(l[4].x-l[8].x,l[4].y-l[8].y)<Math.hypot(l[0].x-l[9].x,l[0].y-l[9].y)*.3);
+      if(hands.length===2&&pinched[0]&&pinched[1])pinch=[hands[0][8],hands[1][8]];
+      else if(pinch){addString(...pinch);pinch=null;prev={};}
+    }
+    g.fillStyle='#7CFC9A';
+    for(const l of hands)for(const p of l){g.beginPath();g.arc(p.x,p.y,4,0,7);g.fill();}
+  }
+  const live=Object.values(drag).filter(d=>!d.played).map(d=>({a:d.start,b:d.last,hit:0}));
+  if(pinch)live.push({a:pinch[0],b:pinch[1],hit:0});
+  for(const s of [...strings,...live]){
+    const age=performance.now()-s.hit,amp=age<900?10*(1-age/900):0;
+    const mx=(s.a.x+s.b.x)/2,my=(s.a.y+s.b.y)/2+Math.sin(age/12)*amp*2;
+    g.strokeStyle=amp?'#fca311':'#fff';g.lineWidth=3;
+    g.beginPath();g.moveTo(s.a.x,s.a.y);g.quadraticCurveTo(mx,my,s.b.x,s.b.y);g.stroke();
+  }
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>
